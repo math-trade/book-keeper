@@ -69,7 +69,7 @@ button.ghost{border-color:var(--line);color:var(--dim)}
 button.ghost:hover{background:var(--line);color:var(--ink)}
 button.on{border-color:var(--ice);color:var(--void);background:var(--ice)}
 
-/* панель владельца: вкладки + Checkpoint */
+/* панель навигации: вкладки + Checkpoint владельца */
 .ops{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:18px}
 .tabs{display:flex;border:1px solid var(--line)}
 .tabs button{border:0;color:var(--dim);height:30px}
@@ -319,7 +319,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
           <th>№ сделки<span class="lock" data-lock></span></th>
           <th style="text-align:right">Сумма сделки<span class="lock" data-lock></span></th>
           <th class="mk" style="text-align:right">Маркетинг I<span class="auto" title="Считается автоматически: Сумма сделки × 0,0409836">ƒ авто</span></th>
-          <th class="mk" style="text-align:center" title="Введённое число × 0,409836">Маркетинг II<span class="lock" data-lock></span></th>
+          <th class="mk" style="text-align:center" title="Введённое число × 0,39">Маркетинг II<span class="lock" data-lock></span></th>
           <th>Комментарий</th>
         </tr>
       </thead>
@@ -363,7 +363,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
 
   /* ── Расчёт Checkpoint: тот же алгоритм, что на сервере ── */
   function r2(x){ return Math.round(x*100)/100; }
-  var K1=0.0409836, K2=0.409836;            // М I = Сумма × K1;  М II = ввод × K2
+  var K1=0.0409836, K2=0.39;            // М I = Сумма × K1;  М II = ввод × K2
   var MAXF=10*1024*1024;
   // round=true: у делящейся строки части М I и М II округляются до ближайшей 1000
   function planCP(rows,amount,round){
@@ -448,7 +448,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
       this.archive.unshift(rep);
       var d=this.getData(); d.report=rep; return d;
     },
-    getArchive:function(){ if(this.me().role!=='owner') throw new Error('Archive доступен только владельцу.'); return JSON.parse(JSON.stringify(this.archive)); },
+    getArchive:function(){ return JSON.parse(JSON.stringify(this.archive)); },
     uploadFile:function(k,row,slot,name,b64){
       if(this.me().role!=='owner') throw new Error('Загружать файлы может только владелец.');
       var r=this.find(row); if(r.m2===null) throw new Error('Сначала заполните Маркетинг II в этой строке.');
@@ -504,7 +504,8 @@ td.changed .cell{animation:chg 1.6s ease-out}
     if(sig!==built) build(sig); else patch();
     var n=state.rows.length; $('count').textContent=n+' '+plural(n,'сделка','сделки','сделок');
     $('add').hidden=!canAdd() || view==='arch';
-    $('ops').hidden=!isOwner();
+    $('ops').hidden=!state.user;
+    $('cp').hidden=!isOwner() || view!=='main';
     [].forEach.call(document.querySelectorAll('[data-lock]'),function(el){ el.textContent=(state.user&&state.user.role==='user')?'🔒︎':''; });
     if(state.user) $('who').textContent=state.user.name+' · '+({owner:'владелец',editor:'редактор',user:'чтение + комментарий'}[state.user.role]);
     paintCP();
@@ -830,6 +831,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
   /* ── Checkpoint: 1-е нажатие — ввод суммы и отметка строк, 2-е — перенос в Archive ── */
   var cp=null, view='main';
   function paintCP(){
+    if(!isOwner()) cp=null;
     var tb=$('tb'), plan=cp?planCP(state.rows,cp.amount,cp.round):null, by={};
     if(plan) plan.items.forEach(function(it){ by[it.row]=it; });
     [].forEach.call(tb.querySelectorAll('tr[data-row]'),function(tr){
@@ -861,6 +863,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
   }
   function closeCP(){ $('modal').hidden=true; }
   $('cp').onclick=function(){
+    if(!isOwner()) return;
     if(!cp){ openCP(); return; }
     var btn=$('cp'); btn.disabled=true; btn.textContent='Переношу…';
     call('checkpoint',cp.amount,!!cp.round).then(function(d){
@@ -870,6 +873,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
   };
   $('cpform').onsubmit=function(e){
     e.preventDefault();
+    if(!isOwner()) { closeCP(); return; }
     var v=parseNum($('cpamt').value);
     if(typeof v!=='number'||isNaN(v)||v<=0){ toast('Введите сумму больше нуля',true); return; }
     var rnd=$('cpround').checked;
@@ -882,11 +886,11 @@ td.changed .cell{animation:chg 1.6s ease-out}
   $('modal').addEventListener('click',function(e){ if(e.target===$('modal')) closeCP(); });
   document.addEventListener('keydown',function(e){ if(e.key==='Escape'&&!$('modal').hidden) closeCP(); });
 
-  /* ── Вкладки и Archive (только владелец) ── */
+  /* ── Вкладки и Archive (все авторизованные пользователи) ── */
   function setView(v){
     view=v; $('t-main').setAttribute('aria-selected',v==='main'); $('t-arch').setAttribute('aria-selected',v==='arch');
     $('main').hidden=v!=='main'; $('foot').hidden=v!=='main'; $('archive').hidden=v!=='arch';
-    $('cp').hidden=v!=='main'; $('cpinfo').hidden = v!=='main' || !cp; $('add').hidden=!canAdd()||v!=='main';
+    $('cp').hidden=!isOwner() || v!=='main'; $('cpinfo').hidden = !isOwner() || v!=='main' || !cp; $('add').hidden=!canAdd()||v!=='main';
     if(v==='arch') loadArchive();
   }
   $('t-main').onclick=function(){ setView('main'); };
@@ -894,7 +898,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
   function loadArchive(){
     var box=$('archive'); if(!box.innerHTML) box.innerHTML='<div class="empty-a">Загружаю отчёты…</div>';
     call('getArchive').then(function(list){
-      if(!list.length){ box.innerHTML='<div class="empty-a">Отчётов пока нет. Сделай первый Checkpoint на вкладке «Таблица».</div>'; return; }
+      if(!list.length){ box.innerHTML='<div class="empty-a">Отчётов пока нет. Первый Checkpoint может создать владелец на вкладке «Таблица».</div>'; return; }
       box.innerHTML=list.map(repHtml).join('');
     }).catch(function(e){ box.innerHTML='<div class="empty-a">'+esc(msg(e))+'</div>'; });
   }
