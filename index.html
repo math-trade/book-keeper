@@ -318,8 +318,8 @@ td.changed .cell{animation:chg 1.6s ease-out}
           <th class="ship-h" title="Зелёный — отгружено, красный — нет. Меняет владелец.">Отгружено</th>
           <th>№ сделки<span class="lock" data-lock></span></th>
           <th style="text-align:right">Сумма сделки<span class="lock" data-lock></span></th>
-          <th class="mk" style="text-align:right">Маркетинг I<span class="auto" title="Считается автоматически: Сумма сделки × 0,0409836">ƒ авто</span></th>
-          <th class="mk" style="text-align:center" title="Введённое число × 0,39">Маркетинг II<span class="lock" data-lock></span></th>
+          <th class="mk" style="text-align:right">Маркетинг I<span class="auto" title="Считается автоматически: Сумма сделки × 0,0409836 − накопленный вычет М I">ƒ авто</span></th>
+          <th class="mk" style="text-align:center" title="Введённое число × 0,39 − накопленный вычет М II">Маркетинг II<span class="lock" data-lock></span></th>
           <th>Комментарий</th>
         </tr>
       </thead>
@@ -342,7 +342,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
 <div class="modal" id="modal" hidden>
   <form class="dlg" id="cpform" autocomplete="off">
     <h3>Checkpoint</h3>
-    <p>Строки отметятся сверху вниз по сумме Маркетинг I + II, независимо от статуса отгрузки. Если последняя строка покрыта не полностью, она разделится: остаток останется в таблице.</p>
+    <p>Сначала полностью учитываются переплаты по всей таблице, затем средства собираются сверху вниз. Крайняя строка делится пропорционально. При нулевом или отрицательном общем балансе перенос невозможен.</p>
     <label for="cpamt">Сумма чекпоинта, ₽</label>
     <input id="cpamt" inputmode="decimal" placeholder="0">
     <div class="avail" id="cpavail"></div>
@@ -363,27 +363,62 @@ td.changed .cell{animation:chg 1.6s ease-out}
 
   /* ── Расчёт Checkpoint: тот же алгоритм, что на сервере ── */
   function r2(x){ return Math.round(x*100)/100; }
-  var K1=0.0409836, K2=0.39;            // М I = Сумма × K1;  М II = ввод × K2
+  var K1=0.0409836, K2=0.39;            // из расчётных сумм вычитаются накопленные переносы
   var MAXF=10*1024*1024;
   // round=true: у делящейся строки части М I и М II округляются до ближайшей 1000
-  function planCP(rows,amount,round){
-    var left=r2(amount), items=[], covered=0;
-    var k1=function(x,cap){ return Math.min(cap, Math.round(x/1000)*1000); };
-    for(var i=0;i<rows.length && left>0;i++){
-      var r=rows[i], m1=Number(r.m1)||0, m2=Number(r.m2)||0, t=r2(m1+m2);
-      if(t<=0) continue;               // независимо от отгрузки
-      if(t<=left){ items.push({row:r.row,deal:r.deal,sum:r.sum,m1:m1,m2:m2,comment:r.comment,part:false,fB:r.fB||null,fA:r.fA||null}); left=r2(left-t); covered=r2(covered+t); continue; }
-      var a1,a2;
-      if(round){ a1=k1(m1*left/t,m1); a2=k1(m2*left/t,m2); }
-      else { a1=r2(m1*left/t); a2=r2(left-a1); }
-      left=0;
-      if(a1+a2<=0) break;
-      var full=(a1>=m1&&a2>=m2);
-      items.push({row:r.row,deal:r.deal,sum:r.sum,m1:a1,m2:a2,comment:r.comment,part:!full,rest1:r2(m1-a1),rest2:r2(m2-a2),fB:r.fB||null,fA:r.fA||null});
-      covered=r2(covered+a1+a2);
+  function planCP(rows, amount, round) {
+    const cents = x => Math.round((Number(x) || 0) * 100);
+    const money = x => x / 100;
+    const requested = cents(amount);
+    const work = rows.map(r => ({r:r, a:cents(r.m1), b:cents(r.m2), p:0, q:0}));
+    const balance = work.reduce((s,w) => s+w.a+w.b,0);
+    const empty = reason => ({items:[], covered:0, short:money(Math.max(0,requested)), reason:reason});
+    const pending = rows.filter(r => r.dedPending || r.balanceMismatch);
+    if (pending.length) return empty('Проверьте исходные суммы и накопленные вычеты K/L: '+pending.map(r=>r.deal||('строка '+r.row)).join(', ')+'.');
+    if (!Number.isSafeInteger(requested) || requested <= 0) return empty('Введите сумму больше нуля.');
+    if (balance <= 0) return empty('Checkpoint невозможен: общий баланс не положительный.');
+    // 1. Полностью учитываем отрицательные остатки, без округления.
+    let debt = 0;
+    work.forEach(w => { w.p=Math.min(0,w.a); w.q=Math.min(0,w.b); debt-=w.p+w.q; });
+    const take = (w, need, rounded) => {
+      const a=w.a-w.p, b=w.b-w.q, total=a+b;
+      if (need<=0 || total<=0) return 0;
+      let x,y;
+      if (total<=need) { x=a; y=b; }
+      else if (rounded) {
+        x=Math.min(a,Math.round(a*need/total/100000)*100000);
+        y=Math.min(b,Math.round(b*need/total/100000)*100000);
+      } else {
+        x=Math.min(a,Math.max(0,Math.round(a*need/total)));
+        y=need-x;
+        if(y>b){y=b;x=need-y;}
+      }
+      w.p+=x; w.q+=y; return x+y;
+    };
+    // 2. Покрываем переплаты первыми доступными средствами, точно до копейки.
+    let left=debt;
+    for(const w of work){ if(left<=0) break; left-=take(w,left,false); }
+    if(left!==0) return empty('Недостаточно средств для полного взаимозачёта.');
+    // 3. Обычный последовательный Checkpoint с прежним округлением крайней строки.
+    left=requested;
+    for(const w of work){
+      if(left<=0) break;
+      const total=w.a-w.p+w.b-w.q;
+      if(total<=0) continue;
+      const need=left, taken=take(w,need,round);
+      left-=taken;
+      if(total>need) break; // крайняя строка, даже если округление дало недобор
     }
-    return {items:items, covered:covered, short:left};
+    const covered=work.reduce((s,w)=>s+w.p+w.q,0);
+    if(covered<=0) return empty('После округления нет положительной суммы к выплате. Увеличьте сумму или выключите округление.');
+    const items=work.filter(w=>w.p!==0||w.q!==0).map(w=>{
+      const r=w.r, rest1=w.a-w.p, rest2=w.b-w.q;
+      return {row:r.row,deal:r.deal,sum:r.sum,m1:money(w.p),m2:money(w.q),comment:r.comment,
+        part:rest1!==0||rest2!==0,rest1:money(rest1),rest2:money(rest2),fB:r.fB||null,fA:r.fA||null};
+    });
+    return {items:items,covered:money(covered),short:money(Math.max(0,requested-covered)),offset:money(debt)};
   }
+  function marketingBalance(v,k,d){ d=Number(d)||0; return (v===null||v==='')&&!d?null:r2(r2((Number(v)||0)*k)-d); }
 
   /* ── Демо-сервер: те же правила, что в Code.gs (роль для просмотра: #user или #editor в адресе) ── */
   function demoPdf(title,lines){                       // маленький настоящий PDF для примера
@@ -403,7 +438,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
     out+='trailer\n<< /Size '+objs.length+' /Root 1 0 R >>\nstartxref\n'+x+'\n%%EOF';
     return btoa(out);
   }
-  function demoRow(row,deal,sum,m2in,comment,ship){ return {row:row,deal:deal,sum:sum,ship:!!ship,m1:r2(sum*K1),m2:m2in==null?null:r2(m2in*K2),m2in:m2in,m1cp:false,comment:comment,fB:null,fA:null}; }
+  function demoRow(row,deal,sum,m2in,comment,ship){ return {row:row,deal:deal,sum:sum,ship:!!ship,m1:r2(sum*K1),m2:m2in==null?null:r2(m2in*K2),m2in:m2in,m1cp:false,m1ded:0,m2ded:0,comment:comment,fB:null,fA:null}; }
   var Demo = {
     role:(/editor/.test(location.hash)?'editor':/user/.test(location.hash)?'user':'owner'),
     seq:6,
@@ -423,14 +458,14 @@ td.changed .cell{animation:chg 1.6s ease-out}
       if(field==='ship'){ if(this.me().role!=='owner') throw new Error('Статус отгрузки меняет только владелец.'); this.find(row).ship=!!value; return {at:new Date().toISOString()}; }
       if(this.me().role==='user' && field!=='comment') throw new Error('Вам доступно редактирование только столбца «Комментарий».');
       var r=this.find(row), v=(field==='sum'||field==='m2')?(value===''?null:Number(value)):String(value);
-      if(field==='m2'){ r.m2in=v; r.m2=v===null?null:r2(v*K2); }
-      else { r[field]=v; if(field==='sum'&&!r.m1cp) r.m1=v===null?null:r2(v*K1); }
+      if(field==='m2'){ r.m2in=v; r.m2=marketingBalance(v,K2,r.m2ded); }
+      else { r[field]=v; if(field==='sum') r.m1=marketingBalance(v,K1,r.m1ded); }
       return {at:new Date().toISOString()};
     },
     addRow:function(){
       if(this.me().role==='user') throw new Error('Добавлять сделки может владелец или редактор.');
       var n=this.seq++;
-      this.rows.push({row:n,deal:String(1040+n-1),ship:false,sum:null,m1:null,m2:null,m2in:null,m1cp:false,comment:'',fB:null,fA:null});
+      this.rows.push({row:n,deal:String(1040+n-1),ship:false,sum:null,m1:null,m2:null,m2in:null,m1cp:false,m1ded:0,m2ded:0,comment:'',fB:null,fA:null});
       return this.getData();
     },
     deleteDeal:function(k,row){
@@ -439,11 +474,11 @@ td.changed .cell{animation:chg 1.6s ease-out}
     },
     checkpoint:function(k,amount,round){
       if(this.me().role!=='owner') throw new Error('Checkpoint доступен только владельцу.');
-      var p=planCP(this.rows,amount,!!round); if(!p.items.length) throw new Error('Нечего переносить: нет строк с положительной суммой маркетинга.');
+      var p=planCP(this.rows,amount,!!round); if(!p.items.length) throw new Error(p.reason||'Нечего переносить.');
       var self=this, rep={id:'CP-'+Date.now(),at:new Date().toISOString(),requested:amount,total:p.covered,round:!!round,items:p.items};
       p.items.forEach(function(it){
         var r=self.find(it.row);
-        if(it.part){ r.m1=it.rest1; r.m2=it.rest2; r.m1cp=true; } else self.rows=self.rows.filter(function(x){return x.row!==it.row;});
+        if(it.part){ r.m1=it.rest1; r.m2=it.rest2; r.m1ded=r2((r.m1ded||0)+it.m1); r.m2ded=r2((r.m2ded||0)+it.m2); r.m1cp=true; } else self.rows=self.rows.filter(function(x){return x.row!==it.row;});
       });
       this.archive.unshift(rep);
       var d=this.getData(); d.report=rep; return d;
@@ -579,7 +614,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
     var orig;
     inp.addEventListener('focus',function(){
       var r=rowById(rowId); orig=inp.value; if(!isNum||!r) { inp.select(); return; }
-      var v=(f==='m2' && r.m2in!=null) ? r.m2in : r[f];          // М II: показываем введённое число, а не результат
+      var v=(f==='m2') ? r.m2in : r[f];          // М II: показываем введённое число, а не результат
       inp.value=(v===null||v===undefined)?'':String(v).replace('.',','); inp.select();
     });
     inp.addEventListener('keydown',function(e){
@@ -589,21 +624,23 @@ td.changed .cell{animation:chg 1.6s ease-out}
     inp.addEventListener('blur',function(){ commit(inp,td,rowId,f,isNum,orig); });
   }
   function commit(inp,td,rowId,f,isNum,orig){
-    if(inp.dataset.cancel){ delete inp.dataset.cancel; inp.value=orig; return; }
+    if(inp.dataset.cancel){ delete inp.dataset.cancel; var rr=rowById(rowId); inp.value=rr&&isNum?show(rr[f]):orig; return; }
     var r=rowById(rowId); if(!r) return;
     var v=inp.value;
     if(isNum){ v=parseNum(v); if(typeof v==='number'&&isNaN(v)){ mark(td,'err'); toast('Не похоже на число или формулу. Пример: =120000*0,05',true); inp.value=orig; return; } }
-    var base=(f==='m2' && r.m2in!=null) ? r.m2in : r[f];
+    var base=(f==='m2') ? r.m2in : r[f];
     var same = isNum ? (v===''?(base===null||base===undefined):(v===base)) : (v===base);
     if(same){ if(isNum) inp.value=show(r[f]); return; }
-    var snap={deal:r.deal,sum:r.sum,m1:r.m1,m2:r.m2,m2in:r.m2in,comment:r.comment};
+    if((f==='sum'||f==='m2')&&r.dedPending){ inp.value=show(r[f]); toast('Сначала проверьте исходные суммы и накопленные вычеты K и L этой сделки.',true); return; }
+    var snap={deal:r.deal,sum:r.sum,m1:r.m1,m2:r.m2,m2in:r.m2in,comment:r.comment,balanceMismatch:r.balanceMismatch};
     var expect=r.deal;
-    if(f==='m2'){ r.m2in=(v===''?null:v); r.m2=(v===''?null:r2(v*K2)); }
-    else { r[f]= isNum ? (v===''?null:v) : v; if(f==='sum' && !r.m1cp) r.m1=(v===''?null:r2(v*K1)); }
+    if(f==='m2'){ r.m2in=(v===''?null:v); r.m2=marketingBalance(v,K2,r.m2ded); }
+    else { r[f]= isNum ? (v===''?null:v) : v; if(f==='sum') r.m1=marketingBalance(v,K1,r.m1ded); }
+    if(f==='sum'||f==='m2') r.balanceMismatch=r2(Number(r.m1)||0)!==r2(Number(marketingBalance(r.sum,K1,r.m1ded))||0)||r2(Number(r.m2)||0)!==r2(Number(marketingBalance(r.m2in,K2,r.m2ded))||0);
     if(isNum) inp.value=show(r[f]);
     refreshRow(r); sum(); paintCP();                   // мгновенно: формулы, итоги и отметки Checkpoint
     mark(td,'saved');                                  // зелёная метка сразу, как в Excel
-    if(f==='sum' && !r.m1cp){ var t1=$('c-'+rowId+'-m1'); if(t1) mark(t1.parentNode,'changed'); }
+    if(f==='sum'){ var t1=$('c-'+rowId+'-m1'); if(t1) mark(t1.parentNode,'changed'); }
     var k=rowId+'-'+f, seq=(pend[k]||0)+1; pend[k]=seq; busy++;
     var slow=setTimeout(function(){ if(pend[k]===seq) mark(td,'pending'); },1500); // оранжевая — только если сеть тормозит
     call('saveCell',rowId,f,v,expect).then(function(d){
@@ -631,7 +668,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
   }
   function decorM2(r){
     var el=$('c-'+r.row+'-m2'); if(!el) return; var td=el.parentNode;
-    td.classList.toggle('zon', Number(r.m2)>0);          // B/A — только когда в М II есть сумма
+    td.classList.toggle('zon', Number(r.m2)>0 || !!r.fA || !!r.fB);          // B/A — только когда в М II есть сумма
     ['B','A'].forEach(function(slot){
       var f=r['f'+slot], btn=td.querySelector('.z'+slot); td.classList.toggle('has'+slot,!!f); if(!btn) return;
       var act=!!f || isOwner() || canEdit('m2');
@@ -843,20 +880,25 @@ td.changed .cell{animation:chg 1.6s ease-out}
       else if(b) b.remove();
     });
     var info=$('cpinfo'), btn=$('cp');
+    if(plan && !plan.items.length){ cp=null; plan=null; }
     if(!plan){ info.hidden=true; btn.classList.remove('armed'); btn.textContent='Checkpoint'; return; }
     cp.plan=plan; btn.classList.add('armed'); btn.textContent='→ В Archive';
-    var last=plan.items[plan.items.length-1];
+    var partials=plan.items.filter(function(it){return it.part;});
     info.hidden=(view!=='main');
     info.innerHTML='<span>Отмечено: <b>'+plan.items.length+'</b> '+plural(plan.items.length,'строка','строки','строк')+'</span>'+
       '<span>Σ к переносу: <b>'+show(plan.covered)+' ₽</b>'+(plan.covered!==r2(cp.amount)&&!plan.short?' <span class="warn">(запрошено '+show(cp.amount)+')</span>':'')+'</span>'+
+      (plan.offset?'<span>Взаимозачёт переплаты: <b>'+show(plan.offset)+' ₽</b></span>':'')+
       (cp.round?'<span>≈ округление до 1 000</span>':'')+
-      (last&&last.part?'<span>Сделка '+esc(last.deal)+' делится: остаток <b>'+show(r2(last.rest1+last.rest2))+' ₽</b> останется</span>':'')+
+      partials.map(function(it){return '<span>Сделка '+esc(it.deal)+' делится: остаток <b>'+show(r2(it.rest1+it.rest2))+' ₽</b> останется</span>';}).join('')+
       (plan.short>0?'<span class="warn">Не хватает '+show(plan.short)+' ₽ до введённой суммы</span>':'')+
       '<button class="ghost" id="cpreset" type="button">Сбросить</button>';
     $('cpreset').onclick=function(){ cp=null; paintCP(); };
   }
   function openCP(){
-    var m1=0,m2=0,n=0; state.rows.forEach(function(r){ if(r2((Number(r.m1)||0)+(Number(r.m2)||0))<=0) return; n++; m1+=Number(r.m1)||0; m2+=Number(r.m2)||0; });
+    var m1=0,m2=0,n=0; state.rows.forEach(function(r){ m1+=Number(r.m1)||0; m2+=Number(r.m2)||0; if(Number(r.m1)||Number(r.m2)) n++; });
+    if(r2(m1+m2)<=0){ toast('Checkpoint невозможен: общий баланс не положительный.',true); return; }
+    var pending=state.rows.filter(function(r){return r.dedPending||r.balanceMismatch;});
+    if(pending.length){ toast('Проверьте исходные суммы и вычеты K/L: '+pending.map(function(r){return r.deal||('строка '+r.row);}).join(', '),true); return; }
     $('cpavail').textContent='Доступно ('+n+' '+plural(n,'строка','строки','строк')+'): '+show(r2(m1+m2))+' ₽';
     $('cpamt').value=''; try{ $('cpround').checked=localStorage.getItem('bk.round')==='1'; }catch(_){}
     $('modal').hidden=false; setTimeout(function(){ $('cpamt').focus(); },30);
@@ -864,7 +906,9 @@ td.changed .cell{animation:chg 1.6s ease-out}
   function closeCP(){ $('modal').hidden=true; }
   $('cp').onclick=function(){
     if(!isOwner()) return;
+    if(busy){ toast('Дождитесь сохранения текущих правок.',true); return; }
     if(!cp){ openCP(); return; }
+    var check=planCP(state.rows,cp.amount,cp.round); if(!check.items.length){ toast(check.reason||'Нечего переносить.',true); cp=null; paintCP(); return; }
     var btn=$('cp'); btn.disabled=true; btn.textContent='Переношу…';
     call('checkpoint',cp.amount,!!cp.round).then(function(d){
       btn.disabled=false; cp=null; apply(d);
@@ -879,7 +923,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
     var rnd=$('cpround').checked;
     try{ localStorage.setItem('bk.round',rnd?'1':'0'); }catch(_){}
     var p=planCP(state.rows,v,rnd);
-    if(!p.items.length){ toast(rnd?'После округления брать нечего: увеличьте сумму или выключите округление':'Нечего отмечать: нет строк с положительной суммой маркетинга',true); return; }
+    if(!p.items.length){ toast(p.reason||'Нечего отмечать.',true); return; }
     cp={amount:v,round:rnd}; closeCP(); paintCP();
   };
   $('cpcancel').onclick=closeCP;
@@ -925,7 +969,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
   function sum(){
     var m1=0,m2=0; state.rows.forEach(function(r){ m1+=Number(r.m1)||0; m2+=Number(r.m2)||0; });
     tween('m1',m1); tween('m2',m2); tween('all',m1+m2);
-    var all=m1+m2||1; $('b-m1').style.width=(m1/all*100)+'%'; $('b-m2').style.width=(m2/all*100)+'%';
+    var all=Math.abs(m1)+Math.abs(m2)||1; $('b-m1').style.width=(Math.abs(m1)/all*100)+'%'; $('b-m2').style.width=(Math.abs(m2)/all*100)+'%';
   }
   function tween(k,to){
     var from=totals[k]; totals[k]=to; var el=$('v-'+k);
