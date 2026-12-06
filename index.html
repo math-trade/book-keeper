@@ -443,7 +443,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
       var self=this, rep={id:'CP-'+Date.now(),at:new Date().toISOString(),requested:amount,total:p.covered,round:!!round,items:p.items};
       p.items.forEach(function(it){
         var r=self.find(it.row);
-        if(it.part){ r.m1=it.rest1; r.m2=it.rest2; r.m1cp=true; r.m2in=null; } else self.rows=self.rows.filter(function(x){return x.row!==it.row;});
+        if(it.part){ r.m1=it.rest1; r.m2=it.rest2; r.m1cp=true; } else self.rows=self.rows.filter(function(x){return x.row!==it.row;});
       });
       this.archive.unshift(rep);
       var d=this.getData(); d.report=rep; return d;
