@@ -342,7 +342,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
 <div class="modal" id="modal" hidden>
   <form class="dlg" id="cpform" autocomplete="off">
     <h3>Checkpoint</h3>
-    <p>Строки отметятся сверху вниз по сумме Маркетинг I + II, только отгруженные 🟢 — красные пропускаются. Если последняя строка покрыта не полностью, она разделится: остаток останется в таблице.</p>
+    <p>Строки отметятся сверху вниз по сумме Маркетинг I + II, независимо от статуса отгрузки. Если последняя строка покрыта не полностью, она разделится: остаток останется в таблице.</p>
     <label for="cpamt">Сумма чекпоинта, ₽</label>
     <input id="cpamt" inputmode="decimal" placeholder="0">
     <div class="avail" id="cpavail"></div>
@@ -371,7 +371,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
     var k1=function(x,cap){ return Math.min(cap, Math.round(x/1000)*1000); };
     for(var i=0;i<rows.length && left>0;i++){
       var r=rows[i], m1=Number(r.m1)||0, m2=Number(r.m2)||0, t=r2(m1+m2);
-      if(t<=0 || !r.ship) continue;               // только отгруженные (зелёные)
+      if(t<=0) continue;               // независимо от отгрузки
       if(t<=left){ items.push({row:r.row,deal:r.deal,sum:r.sum,m1:m1,m2:m2,comment:r.comment,part:false,fB:r.fB||null,fA:r.fA||null}); left=r2(left-t); covered=r2(covered+t); continue; }
       var a1,a2;
       if(round){ a1=k1(m1*left/t,m1); a2=k1(m2*left/t,m2); }
@@ -439,7 +439,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
     },
     checkpoint:function(k,amount,round){
       if(this.me().role!=='owner') throw new Error('Checkpoint доступен только владельцу.');
-      var p=planCP(this.rows,amount,!!round); if(!p.items.length) throw new Error('Нечего переносить: нет отгруженных строк с суммами маркетинга.');
+      var p=planCP(this.rows,amount,!!round); if(!p.items.length) throw new Error('Нечего переносить: нет строк с положительной суммой маркетинга.');
       var self=this, rep={id:'CP-'+Date.now(),at:new Date().toISOString(),requested:amount,total:p.covered,round:!!round,items:p.items};
       p.items.forEach(function(it){
         var r=self.find(it.row);
@@ -836,7 +836,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
     if(plan) plan.items.forEach(function(it){ by[it.row]=it; });
     [].forEach.call(tb.querySelectorAll('tr[data-row]'),function(tr){
       var it=by[tr.dataset.row]; tr.classList.toggle('cp',!!it); tr.classList.toggle('part',!!(it&&it.part));
-      var rr=rowById(Number(tr.dataset.row)); tr.classList.toggle('cpskip',!!plan && !!rr && !rr.ship);
+      tr.classList.remove('cpskip');
       var td=tr.querySelector('td.dl'), b=td.querySelector('.cpb');
       if(it){ if(!b){ b=document.createElement('span'); td.appendChild(b); }
         b.className='cpb'+(it.part?' part':''); b.textContent=it.part?'½ '+show(r2(it.m1+it.m2)):'✓'; }
@@ -856,8 +856,8 @@ td.changed .cell{animation:chg 1.6s ease-out}
     $('cpreset').onclick=function(){ cp=null; paintCP(); };
   }
   function openCP(){
-    var m1=0,m2=0,n=0; state.rows.forEach(function(r){ if(!r.ship) return; n++; m1+=Number(r.m1)||0; m2+=Number(r.m2)||0; });
-    $('cpavail').textContent='Доступно в отгруженных ('+n+' '+plural(n,'строка','строки','строк')+'): '+show(r2(m1+m2))+' ₽';
+    var m1=0,m2=0,n=0; state.rows.forEach(function(r){ if(r2((Number(r.m1)||0)+(Number(r.m2)||0))<=0) return; n++; m1+=Number(r.m1)||0; m2+=Number(r.m2)||0; });
+    $('cpavail').textContent='Доступно ('+n+' '+plural(n,'строка','строки','строк')+'): '+show(r2(m1+m2))+' ₽';
     $('cpamt').value=''; try{ $('cpround').checked=localStorage.getItem('bk.round')==='1'; }catch(_){}
     $('modal').hidden=false; setTimeout(function(){ $('cpamt').focus(); },30);
   }
@@ -879,7 +879,7 @@ td.changed .cell{animation:chg 1.6s ease-out}
     var rnd=$('cpround').checked;
     try{ localStorage.setItem('bk.round',rnd?'1':'0'); }catch(_){}
     var p=planCP(state.rows,v,rnd);
-    if(!p.items.length){ toast(rnd?'После округления брать нечего: увеличьте сумму или выключите округление':'Нечего отмечать: нет отгруженных 🟢 строк с суммами маркетинга',true); return; }
+    if(!p.items.length){ toast(rnd?'После округления брать нечего: увеличьте сумму или выключите округление':'Нечего отмечать: нет строк с положительной суммой маркетинга',true); return; }
     cp={amount:v,round:rnd}; closeCP(); paintCP();
   };
   $('cpcancel').onclick=closeCP;
